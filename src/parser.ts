@@ -3,8 +3,9 @@ import * as lodash from 'lodash';
 import {OpenAPIV3} from 'openapi-types';
 import pino from 'pino';
 import {OpenAPIWalker} from "./openapi/OpenAPIWalker";
-import {ResourcePropertiesCollector, toResource} from "./ResourcePropertiesCollector";
+import {ResourcePropertiesCollector} from "./ResourcePropertiesCollector";
 import {N8NINodeProperties} from "./SchemaToINodeProperties";
+import {OperationsCollector} from "./OperationsCollector";
 
 interface Action {
     uri: string;
@@ -18,7 +19,6 @@ function replaceToParameter(uri: string): string {
     return uri.replace(/{([^}]*)}/g, '{{$parameter["$1"]}}');
 }
 
-const HttpMethods: string[] = Object.values(OpenAPIV3.HttpMethods);
 
 function sessionFirst(a: any, b: any) {
     if (a.name === 'session') {
@@ -38,9 +38,7 @@ export interface ParserConfig {
 export class Parser {
     public resourceNode?: INodeProperties;
     public operations: INodeProperties[];
-    public fields: INodeProperties[];
 
-    private operationByResource: Map<string, any[]> = new Map();
     private logger: pino.Logger
     private readonly addUriAfterOperation: boolean;
 
@@ -53,7 +51,6 @@ export class Parser {
     constructor(doc: any, config?: ParserConfig) {
         this.doc = doc
         this.operations = [];
-        this.fields = [];
 
         this.logger = config?.logger || pino()
         this.addUriAfterOperation = config ? config.addUriAfterOperation : true
@@ -65,7 +62,7 @@ export class Parser {
         if (!this.resourceNode) {
             throw new Error('Resource node not found');
         }
-        return [this.resourceNode, ...this.operations, ...this.fields];
+        return [this.resourceNode, ...this.operations];
     }
 
     private get paths(): OpenAPIV3.PathsObject {
@@ -75,7 +72,6 @@ export class Parser {
     process() {
         this.parseResources();
         this.parseOperations();
-        this.postProcessOperations();
     }
 
     parse(resource: string, action: Action): INodeProperties[] {
@@ -187,71 +183,8 @@ export class Parser {
     }
 
     private parseOperations() {
-        let uri: string;
-        let pathItem: OpenAPIV3.PathItemObject;
-        // @ts-ignore
-        for ([uri, pathItem] of Object.entries(this.paths)) {
-            let method: string;
-            let operation: OpenAPIV3.OperationObject;
-
-            // @ts-ignore
-            for ([method, operation] of Object.entries(pathItem)) {
-                if (!HttpMethods.includes(method)) {
-                    continue;
-                }
-                if (operation.deprecated) {
-                    continue;
-                }
-                const tags = operation.tags;
-                if (!tags || tags.length === 0) {
-                    throw new Error(`No tags found for operation '${operation}'`);
-                }
-                const resourceName = toResource(tags[0]);
-                const {option, fields} = this.parseOperation(resourceName, operation, uri, method);
-                this.addOption(resourceName, option);
-                this.addFields(fields);
-            }
-        }
-    }
-
-    private postProcessOperations() {
-        for (const [resource, options] of this.operationByResource) {
-            // eslint-disable-next-line
-            const operation = {
-                displayName: 'Operation',
-                name: 'operation',
-                type: 'options',
-                noDataExpression: true,
-                displayOptions: {
-                    show: {
-                        resource: [resource],
-                    },
-                },
-                options: options,
-                default: '',
-            };
-            // @ts-ignore
-            this.addOperation(operation);
-        }
-    }
-
-    private addOption(resourceName: string, option: any) {
-        if (!this.operationByResource.has(resourceName)) {
-            this.operationByResource.set(resourceName, []);
-        }
-        const options = this.operationByResource.get(resourceName)!!;
-        if (lodash.find(options, {value: option.value})) {
-            throw new Error(`Duplicate operation '${option.value}' for resource '${resourceName}'`);
-        }
-
-        options.push(option);
-    }
-
-    private addFields(fields: INodeProperties[]) {
-        this.fields.push(...fields);
-    }
-
-    private addOperation(operation: INodeProperties) {
-        this.operations.push(operation);
+        const collector = new OperationsCollector(this.logger, this.doc, this.addUriAfterOperation)
+        this.walker.walk(collector)
+        this.operations = collector.iNodeProperties
     }
 }
